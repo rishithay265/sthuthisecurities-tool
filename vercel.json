@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "functions": {
+    "api/scan.py": {
+      "maxDuration": 60,
+      "memory": 1024
+    },
+    "api/health.py": {
+      "maxDuration": 10
+    }
+  }
+}

@@ -1,0 +1,21 @@
+# deps
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# next
+.next/
+out/
+next-env.d.ts
+
+# vercel
+.vercel/
+
+# env & secrets (never commit)
+.env
+.env*.local
+
+# os
+.DS_Store
