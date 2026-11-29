@@ -4,7 +4,17 @@
   "functions": {
     "api/scan.py": {
       "maxDuration": 60,
-      "memory": 1024
+      "memory": 1024,
+      "includeFiles": "engine/**"
+    },
+    "api/chains.py": {
+      "maxDuration": 10,
+      "includeFiles": "engine/**"
+    },
+    "api/report_pdf.py": {
+      "maxDuration": 30,
+      "memory": 1024,
+      "includeFiles": "engine/**"
     },
     "api/health.py": {
       "maxDuration": 10

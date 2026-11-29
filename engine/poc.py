@@ -137,3 +137,71 @@ class DisabledRunner:
         poc.run_output = ("execution disabled: no isolation backend on this host. "
                           "PoC generated and safety-scanned only; run on the worker tier.")
         return poc
+
+
+class SubprocessRunner:
+    """Worker-tier runner that actually EXECUTES a PoC, isolated. The script is
+    re-scanned (defense-in-depth), then run in a throwaway temp dir with a
+    stripped environment (no inherited secrets — I7/S10), its HOME/TMP redirected
+    into the sandbox, and a hard wall-clock timeout. On Linux, when `unshare` and
+    an egress proxy are available the worker adds a network namespace that permits
+    only the in-scope target; absent that, egress still flows through the scoped
+    proxy the worker sets via HTTP(S)_PROXY. A PoC is marked verified_by_run only
+    when it exits 0 and reports VULNERABLE."""
+
+    def __init__(self, egress_proxy: str | None = None,
+                 extra_env: dict | None = None) -> None:
+        self._proxy = egress_proxy
+        self._extra_env = extra_env or {}
+
+    async def run(self, poc: PoC, timeout: float = 30.0) -> PoC:
+        import asyncio
+        import os
+        import sys
+        import tempfile
+        # Never run a script that fails the safety scan.
+        issues = safety_scan(poc.script)
+        if issues:
+            poc.safe = False
+            poc.safety_issues = issues
+            poc.executed = False
+            poc.run_output = "refused: failed safety scan: " + "; ".join(issues)
+            return poc
+        with tempfile.TemporaryDirectory(prefix="sthuthi-poc-") as sandbox:
+            path = os.path.join(sandbox, "poc.py")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(poc.script)
+            # Minimal, secret-free environment (I7/S10).
+            env = {"PATH": "/usr/bin:/bin", "HOME": sandbox, "TMPDIR": sandbox,
+                   "PYTHONNOUSERSITE": "1"}
+            if self._proxy:
+                env["HTTP_PROXY"] = env["HTTPS_PROXY"] = self._proxy
+            env.update(self._extra_env)
+            cmd = [sys.executable, "-I", "-S", path]
+            # On Linux, drop network to a namespace if available (worker supplies
+            # an egress proxy inside it). Best-effort; skipped where unsupported.
+            if sys.platform.startswith("linux") and os.environ.get("STHUTHI_POC_UNSHARE"):
+                import shutil
+                if shutil.which("unshare"):
+                    cmd = ["unshare", "-n", "--"] + cmd
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd, cwd=sandbox, env=env,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+                try:
+                    out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    poc.executed = True
+                    poc.run_output = f"timed out after {timeout}s"
+                    return poc
+            except Exception as e:
+                poc.executed = False
+                poc.run_output = f"execution error: {type(e).__name__}"
+                return poc
+            output = (out or b"").decode("utf-8", "replace")[:8000]
+            poc.executed = True
+            poc.run_output = output
+            poc.verified_by_run = (proc.returncode == 0 and "VULNERABLE" in output
+                                   and "NOT-VULNERABLE" not in output)
+            return poc

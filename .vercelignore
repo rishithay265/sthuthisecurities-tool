@@ -1,0 +1,11 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+tests/
+.git/
+.next/
+node_modules/
+*.md
+!README.md
+.DS_Store

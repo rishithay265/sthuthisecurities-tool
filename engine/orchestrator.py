@@ -105,10 +105,11 @@ async def run_campaign(intake: Intake) -> dict:
     except Exception:
         pass
     try:
-        from . import board_pg
-        if board_pg.enabled():
-            stored = board_pg.persist_report(rep)
-            audit.record("report_persisted", run_id=stored or "skipped")
+        from . import store
+        if store.backend() != "none":
+            stored = store.persist_report(rep)
+            audit.record("report_persisted", backend=store.backend(),
+                         run_id=stored or "skipped")
             rep["audit_trail"] = audit.to_list()
     except Exception:
         pass

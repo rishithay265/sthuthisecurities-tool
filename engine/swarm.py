@@ -96,10 +96,16 @@ async def run_swarm(client: ScopedClient, base: str, victim: agents.Identity,
     sched.submit(Event("target_registered"))
     await sched.run()
 
-    # Generate (safety-scanned, generation-only) PoCs for high-impact findings.
+    # Generate (safety-scanned) PoCs for high-impact findings. Execution is off
+    # by default (serverless: honest generation-only); the worker tier enables the
+    # real sandboxed SubprocessRunner via STHUTHI_POC_EXEC.
+    import os as _os
     from . import poc as poc_mod
     from .findings import Evidence, Severity, new_id
-    runner = poc_mod.DisabledRunner()
+    if _os.environ.get("STHUTHI_POC_EXEC"):
+        runner = poc_mod.SubprocessRunner(egress_proxy=_os.environ.get("STHUTHI_EGRESS_PROXY"))
+    else:
+        runner = poc_mod.DisabledRunner()
     for f in bb.verified():
         if f.severity in (Severity.CRITICAL, Severity.HIGH):
             p = poc_mod.generate(f)
