@@ -62,16 +62,42 @@ CORS, and access-control agents all trigger on it and run concurrently, writing
 verified findings to the shared blackboard. Completion is by quiescence (emergent),
 not a hard-coded sequence.
 
-**Vuln classes checked (serverless, non-destructive, each externally verified):**
+**Vuln classes checked (each externally verified — proof, not maybes):**
 broken object-level authorization (3-way differential BOLA), reflected input / XSS
-(reflection oracle), error-based SQL injection, CORS misconfiguration (reflected
-origin + credentials), open redirect, missing security headers (HSTS/CSP/
-X-Content-Type-Options), insecure session cookies, verbose error / stack-trace
-disclosure, software-version disclosure, directory listing. Timing oracle is wired
-for the worker tier's active injection testers.
+(reflection oracle), error-based **and** time-based blind SQL injection (timing
+oracle), **blind SSRF confirmed by an out-of-band callback** (OOB oracle), **JWT
+`alg=none` signature bypass** (typed jwt adapter), CORS misconfiguration, open
+redirect, missing security headers, insecure session cookies, verbose error / stack
+disclosure, version disclosure, directory listing.
 
-**Deliverable:** the UI renders the professional report and offers print-to-PDF, a
-**server-rendered standalone branded HTML report** (save → PDF, §4.5), and JSON.
+**Live oracles (I8):** differential, reflection, **timing** (statistical delay),
+and **OOB** (pluggable collaborator via `STHUTHI_OOB_URL`; a hosted one runs on the
+worker tier). All proven live in `tests/test_advanced.py`.
+
+**Typed tool adapters** (`tools.py`, closes S1/S11): `httpreq` (typed scoped request)
+and `jwt` (decode / forge-none / forge-hmac) — structured, validated params, no
+shell, no free-text argv.
+
+**PoC generation** (`poc.py`, §3.7): every High/Critical finding gets a self-contained,
+**AST-safety-scanned** PoC. Execution is gated behind a `Runner` — `DisabledRunner`
+(serverless: generation only, honest refusal) vs the worker tier's sandboxed runner.
+
+**Auth flows** (`agents.py`, §3.8): declarative `form` / `json` (bearer-in-body) /
+`bearer` login, multi-identity for access-control testing.
+
+**RBAC** (`rbac.py`): `STHUTHI_API_KEYS` maps bearer keys → roles (admin/operator/
+viewer); `/api/scan` requires scan rights when configured (SSO/SCIM = worker tier).
+
+**Durable store** (`board_pg.py`, Vercel/Neon-compatible): set `DATABASE_URL` and
+uncomment `psycopg` to persist reports; fail-soft when unset.
+
+**Worker tier** (`python -m worker`): the same engine + scheduler as a long-running
+process for long campaigns, a hosted OOB collaborator, and sandboxed PoC execution —
+deliberately off-Vercel, reusing `engine/` unchanged.
+
+**Deliverables:** the UI renders the professional report and offers a real branded
+**PDF** (`report_pdf.py`, reportlab — §4.5), a server-rendered standalone HTML report
+(print → PDF), and JSON.
 
 ### Which report findings each invariant closes
 
@@ -93,7 +119,8 @@ python3 tests/test_netgate.py
 # 2. Engine + serverless tests (need httpx + PyYAML; use the venv below)
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-python3 tests/test_e2e.py              # real orchestrator + swarm scheduler vs a local mock app
+python3 tests/test_e2e.py              # orchestrator + swarm scheduler vs a local mock app
+python3 tests/test_advanced.py         # live timing / OOB-SSRF / JWT-alg-none oracles + PoC gen
 python3 tests/test_api.py              # the real /api/scan serverless function, over HTTP
 
 # 3. Web app

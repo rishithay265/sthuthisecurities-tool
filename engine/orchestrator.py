@@ -70,7 +70,10 @@ async def run_campaign(intake: Intake) -> dict:
             attacker = (agents.Identity("secondary", intake.login2, intake.password2)
                         if intake.login2 and intake.password2 else None)
             # Drive the stigmergic swarm scheduler — the real execution path.
-            sr = await run_swarm(client, base, victim, attacker, bb, audit)
+            from .oracles import OOBCollaborator
+            collaborator = OOBCollaborator()  # enabled only if STHUTHI_OOB_URL set
+            sr = await run_swarm(client, base, victim, attacker, bb, audit,
+                                 collaborator=collaborator)
             checks_run = sr.checks_run
             endpoints_mapped = sr.endpoints_mapped
             authenticated = sr.authenticated
@@ -99,6 +102,14 @@ async def run_campaign(intake: Intake) -> dict:
     try:
         from . import report_html
         rep["report_html"] = report_html.render(rep)
+    except Exception:
+        pass
+    try:
+        from . import board_pg
+        if board_pg.enabled():
+            stored = board_pg.persist_report(rep)
+            audit.record("report_persisted", run_id=stored or "skipped")
+            rep["audit_trail"] = audit.to_list()
     except Exception:
         pass
     return rep

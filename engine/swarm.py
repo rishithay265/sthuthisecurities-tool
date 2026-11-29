@@ -28,7 +28,7 @@ class SwarmResult:
 
 async def run_swarm(client: ScopedClient, base: str, victim: agents.Identity,
                     attacker: agents.Identity | None, bb: Blackboard,
-                    audit: AuditLog) -> SwarmResult:
+                    audit: AuditLog, collaborator=None) -> SwarmResult:
     result = SwarmResult()
     state = {"endpoints": [], "exchanges": []}
     sched: Scheduler = None  # set below; agents close over it via _submit
@@ -66,7 +66,14 @@ async def run_swarm(client: ScopedClient, base: str, victim: agents.Identity,
     async def injection(e: Event) -> None:
         await agents.run_injection_reflection(client, bb, state["endpoints"], victim)
         await agents.run_cors_check(client, bb, base, victim)
-        result.checks_run += ["reflected-xss", "error-based-sqli", "cors"]
+        await agents.run_timing_injection(client, bb, state["endpoints"], victim)
+        await agents.run_jwt_checks(client, bb, victim, state["endpoints"])
+        if collaborator is not None:
+            await agents.run_oob(client, bb, state["endpoints"], victim, collaborator)
+        result.checks_run += ["reflected-xss", "error-based-sqli", "cors",
+                              "time-based-sqli", "jwt-alg-none"]
+        if collaborator is not None and getattr(collaborator, "enabled", False):
+            result.checks_run.append("oob-ssrf")
         audit.record("injection_checks_complete")
 
     async def access(e: Event) -> None:
@@ -88,4 +95,22 @@ async def run_swarm(client: ScopedClient, base: str, victim: agents.Identity,
                       rate_limits={"injection": 20.0, "controls": 20.0})
     sched.submit(Event("target_registered"))
     await sched.run()
+
+    # Generate (safety-scanned, generation-only) PoCs for high-impact findings.
+    from . import poc as poc_mod
+    from .findings import Evidence, Severity, new_id
+    runner = poc_mod.DisabledRunner()
+    for f in bb.verified():
+        if f.severity in (Severity.CRITICAL, Severity.HIGH):
+            p = poc_mod.generate(f)
+            if p.safe:
+                p = await runner.run(p)
+                f.evidence.append(Evidence(
+                    id=new_id("EV"), kind="poc-receipt",
+                    summary=f"PoC generated ({'safe' if p.safe else 'unsafe'}); "
+                            f"{p.run_output}",
+                    data={"language": p.language, "safe": p.safe,
+                          "executed": p.executed, "script": p.script}))
+    if any(f.severity in (Severity.CRITICAL, Severity.HIGH) for f in bb.verified()):
+        result.checks_run.append("poc-generation")
     return result

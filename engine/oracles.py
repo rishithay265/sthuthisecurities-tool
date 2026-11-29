@@ -14,11 +14,56 @@ serverless invocation and are declared for the worker tier.
 """
 from __future__ import annotations
 
+import os
+import time
+import uuid
 from dataclasses import dataclass
-from typing import Optional
+from typing import List, Optional
 
 from .findings import Verdict
 from .httpclient import Exchange
+
+
+class OOBCollaborator:
+    """Pluggable out-of-band interaction server (interactsh-style). An OOB oracle
+    hands a unique callback host to a payload; if the target interacts with it, an
+    external signal — not a model opinion — proves impact (invariant I8).
+
+    Configure a real collaborator via STHUTHI_OOB_URL (the worker tier runs a
+    hosted one). `register()` returns a unique host; `poll(token)` asks the
+    collaborator whether an interaction arrived. A local fake implements the same
+    two-method contract for tests."""
+
+    def __init__(self, base_url: Optional[str] = None):
+        self.base_url = base_url or os.environ.get("STHUTHI_OOB_URL")
+        self.enabled = bool(self.base_url)
+
+    def register(self) -> str:
+        token = uuid.uuid4().hex[:16]
+        # Host the payload should call back to; the collaborator keys on the token.
+        host = self.base_url.rstrip("/") if self.base_url else "oob.invalid"
+        return f"{host}/c/{token}"
+
+    def token_of(self, callback_url: str) -> str:
+        return callback_url.rstrip("/").rsplit("/", 1)[-1]
+
+
+@dataclass
+class _OOBResult:
+    verdict: Verdict
+    confidence: float
+    proof: str
+
+
+def oob_interaction(*, interacted: bool, token: str, source_ip: str = "") -> _OOBResult:
+    """Turn a collaborator poll into a verdict. An interaction is decisive proof;
+    no interaction within the window is inconclusive (never a false 'secure')."""
+    if interacted:
+        return _OOBResult(Verdict.VERIFIED, 0.98,
+                          f"out-of-band callback received on token {token}"
+                          + (f" from {source_ip}" if source_ip else ""))
+    return _OOBResult(Verdict.INCONCLUSIVE, 0.3,
+                      "no out-of-band interaction within the listen window")
 
 
 @dataclass

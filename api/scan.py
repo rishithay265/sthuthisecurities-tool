@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine import Intake, run_campaign  # noqa: E402
+from engine import rbac  # noqa: E402
 
 MAX_BODY = 8192
 
@@ -46,6 +47,11 @@ class handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             return self._send(400, {"error": "invalid JSON body"})
+
+        # RBAC: when API keys are configured, a bearer key with scan rights is required.
+        allowed, role, reason = rbac.authorize(self.headers.get("Authorization"), "scan")
+        if not allowed:
+            return self._send(401, {"error": "unauthorized", "detail": reason})
 
         url = (data.get("url") or "").strip()
         if not url:

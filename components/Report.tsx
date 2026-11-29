@@ -173,6 +173,28 @@ export default function Report({ data }: { data: ReportData }) {
         <button onClick={() => window.print()} className="btn-primary">
           Export as PDF (print)
         </button>
+        <button
+          onClick={async () => {
+            const { report_html, ...clean } = data;
+            const res = await fetch("/api/report_pdf", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(clean),
+            });
+            if (!res.ok) {
+              alert("PDF unavailable on this deployment — use the HTML report (print → PDF).");
+              return;
+            }
+            const blob = await res.blob();
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = `sthuthi-report-${dc.run_id?.slice(0, 8)}.pdf`;
+            a.click();
+          }}
+          className="btn-primary"
+        >
+          Download PDF
+        </button>
         {data.report_html && (
           <button
             onClick={() => {
