@@ -17,7 +17,7 @@ from .authz import Authorization, AuthorizationError
 from .coverage import Coverage, Reason
 from .findings import Blackboard
 from .httpclient import ScopedClient
-from .llm import LLM
+from .llm import get_llm
 from .netgate import Scope, ScopeViolation
 from .swarm import run_swarm
 
@@ -97,7 +97,7 @@ async def run_campaign(intake: Intake) -> dict:
     audit.record("campaign_complete", verified_findings=len(verified), reason=reason.value)
 
     rep = report.build(bb, auth, coverage, base, started=started,
-                       audit_valid=audit.verify(), llm=LLM())
+                       audit_valid=audit.verify(), llm=get_llm())
     rep["audit_trail"] = audit.to_list()
     try:
         from . import report_html

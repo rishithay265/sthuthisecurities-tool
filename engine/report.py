@@ -14,7 +14,6 @@ from typing import Any, Dict, List
 from .authz import Authorization
 from .coverage import Coverage, Reason
 from .findings import Blackboard, Finding, Severity
-from .llm import LLM
 
 _SEV_ORDER = {Severity.CRITICAL: 0, Severity.HIGH: 1, Severity.MEDIUM: 2,
               Severity.LOW: 3, Severity.INFO: 4}
@@ -34,7 +33,7 @@ def _finding_dict(f: Finding) -> Dict[str, Any]:
 
 def build(bb: Blackboard, auth: Authorization, coverage: Coverage,
           target: str, *, started: float, audit_valid: bool,
-          llm: LLM | None = None) -> Dict[str, Any]:
+          llm=None) -> Dict[str, Any]:
     verified = sorted(bb.verified(), key=lambda f: (_SEV_ORDER[f.severity], -f.cvss_score))
     quarantined = bb.quarantined()
 
