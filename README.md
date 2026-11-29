@@ -88,8 +88,12 @@ shell, no free-text argv.
 **RBAC** (`rbac.py`): `STHUTHI_API_KEYS` maps bearer keys → roles (admin/operator/
 viewer); `/api/scan` requires scan rights when configured (SSO/SCIM = worker tier).
 
-**Durable store** (`board_pg.py`, Vercel/Neon-compatible): set `DATABASE_URL` and
-uncomment `psycopg` to persist reports; fail-soft when unset.
+**Durable history on Vercel Blob — no external database** (`app/api/reports/route.ts`,
+`@vercel/blob`): finished reports are saved to Blob and listed/reopened from the UI.
+Link a store once with `vercel blob store add`; Vercel auto-injects
+`BLOB_READ_WRITE_TOKEN`. Fail-soft: no store → history is just empty, scans still
+work. (The worker tier can also keep local SQLite history via `store.py`; a Postgres
+path exists in `board_pg.py` but nothing requires it.)
 
 **Worker tier** (`python -m worker`): the same engine + scheduler as a long-running
 process for long campaigns, a hosted OOB collaborator, and sandboxed PoC execution —

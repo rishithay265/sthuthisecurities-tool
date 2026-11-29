@@ -1,7 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import Report from "@/components/Report";
+
+type SavedRef = { runId: string; uploadedAt: string; size: number };
 
 export default function Home() {
   const [form, setForm] = useState({
@@ -17,9 +19,32 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<any>(null);
+  const [saved, setSaved] = useState<SavedRef[]>([]);
 
   const upd = (k: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm({ ...form, [k]: e.target.value });
+
+  async function loadSaved() {
+    try {
+      const res = await fetch("/api/reports");
+      const data = await res.json();
+      setSaved(data.configured ? data.reports || [] : []);
+    } catch {
+      setSaved([]);
+    }
+  }
+  useEffect(() => {
+    loadSaved();
+  }, []);
+
+  async function openSaved(runId: string) {
+    try {
+      const res = await fetch(`/api/reports?id=${encodeURIComponent(runId)}`);
+      if (res.ok) setReport(await res.json());
+    } catch {
+      /* ignore */
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -41,6 +66,12 @@ export default function Home() {
         setError(data.detail || data.error || `Request failed (${res.status})`);
       } else {
         setReport(data);
+        // Persist to Vercel Blob history (no external DB); fire-and-forget.
+        fetch("/api/reports", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+        }).then(loadSaved).catch(() => {});
       }
     } catch {
       setError("Network error contacting the assessment engine.");
@@ -141,6 +172,27 @@ export default function Home() {
           </p>
         )}
       </form>
+
+      {saved.length > 0 && (
+        <section className="card p-6 mt-6">
+          <h2 className="text-sm font-semibold text-info mb-3">
+            Saved assessments <span className="font-normal">(Vercel Blob — no database)</span>
+          </h2>
+          <ul className="divide-y divide-edge">
+            {saved.map((s) => (
+              <li key={s.runId} className="flex items-center justify-between py-2 text-sm">
+                <span className="font-mono text-xs text-slate-400">
+                  {s.runId.slice(0, 8)} · {new Date(s.uploadedAt).toLocaleString()}
+                </span>
+                <button onClick={() => openSaved(s.runId)}
+                  className="text-accent hover:underline text-xs">
+                  View
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
