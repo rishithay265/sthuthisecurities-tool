@@ -249,6 +249,96 @@ def _looks_like_object(url: str) -> bool:
     return bool(_OBJECT_RE.search(path))
 
 
+_SQL_ERR = ["You have an error in your SQL syntax", "SQLSTATE", "ORA-0",
+            "Unclosed quotation mark", "PDOException", "psycopg2.", "SQLiteException",
+            "near \"", "pg_query", "mysql_fetch", "MySqlException"]
+
+
+async def run_injection_reflection(client: ScopedClient, bb: Blackboard,
+                                   endpoints: List[str], ident: Identity) -> None:
+    """Live, non-destructive probes on reflected query parameters:
+      - reflection oracle: benign marker reflected unencoded -> reflected-XSS vector;
+      - SQL-error oracle: a single quote elicits a database error -> error-based SQLi.
+    One request per (endpoint, param); never destructive."""
+    import urllib.parse as u
+    for url in endpoints[:10]:
+        parsed = u.urlsplit(url)
+        qs = dict(u.parse_qsl(parsed.query))
+        if not qs:
+            continue
+        for param in list(qs.keys())[:4]:
+            # --- reflected-XSS probe (benign marker) ---
+            marker = "sthuthiXSS" + new_id("M")[-6:]
+            probe_qs = dict(qs); probe_qs[param] = f'{marker}"<x>'
+            probe = u.urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
+                                  u.urlencode(probe_qs), ""))
+            try:
+                ex = await client.get(probe, cookies=ident.cookies)
+            except Exception:
+                continue
+            r = oracles.reflection(marker=f'{marker}"<x>', response_body=ex.body_snippet)
+            if r.verdict == Verdict.VERIFIED:
+                ev = Evidence(id=new_id("EV"), kind="exchange", summary=r.proof,
+                              data={"probe": probe, "param": param})
+                bb.write(Finding(
+                    id=new_id(), title=f"Reflected input (XSS vector) via '{param}'",
+                    severity=Severity.MEDIUM, verdict=Verdict.VERIFIED, cwe="CWE-79",
+                    owasp="A03:2021", wstg="WSTG-INPV-01", affected=probe,
+                    summary="User input is reflected into the response without output encoding, enabling reflected XSS.",
+                    impact="An attacker can execute script in a victim's session, stealing data or performing actions as them.",
+                    remediation="Context-aware output encoding on all reflected values; apply a strict CSP as defense-in-depth.",
+                    cvss_score=6.1, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+                    evidence=[ev], pheromone_base=0.7))
+            # --- error-based SQLi probe (single quote) ---
+            sqi_qs = dict(qs); sqi_qs[param] = qs[param] + "'"
+            sqi = u.urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
+                                u.urlencode(sqi_qs), ""))
+            try:
+                sx = await client.get(sqi, cookies=ident.cookies)
+            except Exception:
+                continue
+            if any(sig in sx.body_snippet for sig in _SQL_ERR):
+                hit = next(s for s in _SQL_ERR if s in sx.body_snippet)
+                ev = Evidence(id=new_id("EV"), kind="exchange",
+                              summary=f"SQL error {hit!r} elicited by a single quote in '{param}'",
+                              data={"probe": sqi, "param": param, "signature": hit})
+                bb.write(Finding(
+                    id=new_id(), title=f"Error-based SQL injection via '{param}'",
+                    severity=Severity.HIGH, verdict=Verdict.VERIFIED, cwe="CWE-89",
+                    owasp="A03:2021", wstg="WSTG-INPV-05", affected=sqi,
+                    summary="Injecting a single quote into the parameter elicits a database error, indicating unsanitized SQL.",
+                    impact="May allow reading or modifying the database, authentication bypass, or data exfiltration.",
+                    remediation="Use parameterized queries / prepared statements; never concatenate user input into SQL.",
+                    cvss_score=8.6, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+                    evidence=[ev], pheromone_base=0.85))
+
+
+async def run_cors_check(client: ScopedClient, bb: Blackboard, base: str,
+                         ident: Identity) -> None:
+    """Reflected-Origin CORS misconfiguration: send a foreign Origin and see if the
+    app reflects it AND allows credentials — proven directly from the response."""
+    foreign = "https://sthuthi-cors-probe.example"
+    try:
+        ex = await client.get(base, headers={"Origin": foreign}, cookies=ident.cookies)
+    except Exception:
+        return
+    acao = ex.response_headers.get("access-control-allow-origin", "")
+    acac = ex.response_headers.get("access-control-allow-credentials", "").lower()
+    if acao == foreign and acac == "true":
+        ev = Evidence(id=new_id("EV"), kind="exchange",
+                      summary=f"Origin {foreign} reflected with Allow-Credentials: true",
+                      data={"url": base, "acao": acao, "acac": acac})
+        bb.write(Finding(
+            id=new_id(), title="CORS misconfiguration: arbitrary origin reflected with credentials",
+            severity=Severity.HIGH, verdict=Verdict.VERIFIED, cwe="CWE-942",
+            owasp="A05:2021", wstg="WSTG-CONF-07", affected=base,
+            summary="The application reflects any Origin into Access-Control-Allow-Origin while allowing credentials.",
+            impact="Any malicious site can read authenticated responses on behalf of a logged-in victim.",
+            remediation="Allowlist trusted origins explicitly; never reflect the Origin header when credentials are allowed.",
+            cvss_score=7.4, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:N/A:N",
+            evidence=[ev], pheromone_base=0.8))
+
+
 async def run_access_control(client: ScopedClient, bb: Blackboard,
                              victim: Identity, attacker: Identity,
                              object_urls: List[str]) -> None:

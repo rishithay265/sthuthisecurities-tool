@@ -173,9 +173,24 @@ export default function Report({ data }: { data: ReportData }) {
         <button onClick={() => window.print()} className="btn-primary">
           Export as PDF (print)
         </button>
+        {data.report_html && (
+          <button
+            onClick={() => {
+              const blob = new Blob([data.report_html], { type: "text/html" });
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(blob);
+              a.download = `sthuthi-report-${dc.run_id?.slice(0, 8)}.html`;
+              a.click();
+            }}
+            className="btn bg-edge text-slate-200 hover:bg-edge/70"
+          >
+            Download HTML report (print → PDF)
+          </button>
+        )}
         <button
           onClick={() => {
-            const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+            const { report_html, ...clean } = data;
+            const blob = new Blob([JSON.stringify(clean, null, 2)], { type: "application/json" });
             const a = document.createElement("a");
             a.href = URL.createObjectURL(blob);
             a.download = `sthuthi-report-${dc.run_id?.slice(0, 8)}.json`;

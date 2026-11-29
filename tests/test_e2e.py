@@ -18,7 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HOME = (
     '<html><head><title>Mock</title></head><body>'
     '<a href="/home">home</a> <a href="/api/orders/1001">order</a> '
-    '<a href="/go?next=/home">continue</a> <a href="/errorpage">err</a>'
+    '<a href="/go?next=/home">continue</a> <a href="/errorpage">err</a> '
+    '<a href="/search?q=hello">search</a> <a href="/item?id=5">item</a>'
     '</body></html>'
 )
 
@@ -38,18 +39,31 @@ class App(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_GET(self):
-        if self.path.startswith("/go"):
-            import urllib.parse as u
-            q = dict(u.parse_qsl(u.urlsplit(self.path).query))
+        import urllib.parse as u
+        split = u.urlsplit(self.path)
+        q = dict(u.parse_qsl(split.query))
+        if split.path == "/go":
             return self._h(302, "", [("Location", q.get("next", "/"))])
         if self.path.startswith("/api/orders/"):
             # Real BOLA: session required (anon denied) but NOT object-scoped.
             if "session=" not in (self.headers.get("Cookie") or ""):
                 return self._h(401, '{"error":"authentication required"}')
             return self._h(200, '{"order_id":1001,"owner":"victim","total":"$4,200"}')
-        if self.path == "/errorpage":
+        if split.path == "/errorpage":
             return self._h(500, "Traceback (most recent call last):\n  ValueError")
-        return self._h(200, HOME)  # intentionally no security headers
+        if split.path == "/search":
+            # Reflected XSS: echo q unencoded.
+            return self._h(200, f"<div>results for {q.get('q','')}</div>")
+        if split.path == "/item":
+            # Error-based SQLi: a single quote in id elicits a DB error.
+            if "'" in q.get("id", ""):
+                return self._h(500, "You have an error in your SQL syntax near \"'\"")
+            return self._h(200, f"<div>item {q.get('id','')}</div>")
+        # Home: reflect Origin with credentials -> CORS misconfiguration.
+        origin = self.headers.get("Origin")
+        extra = ([("Access-Control-Allow-Origin", origin),
+                  ("Access-Control-Allow-Credentials", "true")] if origin else None)
+        return self._h(200, HOME, extra)  # intentionally no security headers
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -77,8 +91,8 @@ def run_e2e():
 def _assert(rep):
     assert rep["document_control"]["audit_chain_valid"] is True
     titles = " ".join(f["title"].lower() for f in rep["findings"])
-    for expect in ["security header", "cookie", "redirect",
-                   "broken object-level", "version"]:
+    for expect in ["security header", "cookie", "redirect", "broken object-level",
+                   "version", "reflected input", "sql injection", "cors"]:
         assert expect in titles, f"missing finding: {expect!r}"
     # Exactly one BOLA — no public-page false positives (regression guard).
     bola = [f for f in rep["findings"] if f["cwe"] == "CWE-639"]

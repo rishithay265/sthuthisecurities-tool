@@ -1,55 +1,50 @@
 """scheduler — the stigmergic swarm core (ported from the reference's
-scheduler.go, BUILD-PLAN §3.3).
+scheduler.go, BUILD-PLAN §3.3), and the REAL execution path used by the engine.
 
-This is the worker-tier engine: a thin coordinator that does NOT plan. Each Agent
-declares a trigger predicate; the scheduler subscribes and dispatches matching
-findings concurrently, bounded by per-agent concurrency. Coordination emerges from
-the pheromone-weighted blackboard the agents read and write — exactly the reference
-model, re-implemented in asyncio, with the defects fixed:
+A thin coordinator that does NOT plan. Agents declare a trigger predicate over
+events; the scheduler dispatches matching events concurrently, bounded by per-agent
+concurrency and an installed rate limiter. Coordination emerges from the events
+agents emit onto the shared queue — exactly the reference model, re-implemented in
+asyncio, with its defects fixed (budgets that bite, rate limiter actually wired,
+one path with no silent no-op flags — I3/S7).
 
-  - budgets actually bite (the reference charged 0 tokens — §3.3);
-  - the per-agent rate limiter is installed, not just defined (S7);
-  - one engine path, no silent no-op flags (I3).
-
-On Vercel the bounded orchestrator runs a fixed agent sequence inside one request;
-this scheduler drives the full concurrent swarm on a long-running worker. Both use
-the same Agent protocol and blackboard, so agents are written once.
+Events are generic coordination signals; vulnerability *findings* are written to
+the blackboard by agents, so control traffic never pollutes the results.
+Completion: an explicit "campaign_complete" event, budget exhaustion, or
+quiescence (no in-flight work and queue empty for idle_timeout).
 """
 from __future__ import annotations
 
 import asyncio
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, List, Optional, Protocol
-
-from .findings import Blackboard, Finding
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 
-class Agent(Protocol):
-    def name(self) -> str: ...
-    def trigger(self) -> Callable[[Finding], bool]: ...
-    def max_concurrency(self) -> int: ...
-    async def handle(self, f: Finding, board: Blackboard) -> None: ...
+@dataclass
+class Event:
+    type: str
+    payload: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class SimpleAgent:
     agent_name: str
-    predicate: Callable[[Finding], bool]
-    fn: Callable[[Finding, Blackboard], Awaitable[None]]
+    predicate: Callable[[Event], bool]
+    fn: Callable[[Event], Awaitable[None]]
     parallel: int = 1
 
     def name(self) -> str:
         return self.agent_name
 
-    def trigger(self) -> Callable[[Finding], bool]:
+    def trigger(self) -> Callable[[Event], bool]:
         return self.predicate
 
     def max_concurrency(self) -> int:
         return max(1, self.parallel)
 
-    async def handle(self, f: Finding, board: Blackboard) -> None:
-        await self.fn(f, board)
+    async def handle(self, e: Event) -> None:
+        await self.fn(e)
 
 
 @dataclass
@@ -68,59 +63,58 @@ class Budget:
 
 
 class Scheduler:
-    """Event-driven swarm coordinator. Findings are pushed onto an async queue;
-    each agent whose predicate matches handles the finding under its concurrency
-    and rate limits. Completes on a CAMPAIGN_COMPLETE finding, budget exhaustion
-    (partial report), or quiescence (no activity for idle_timeout)."""
-
-    def __init__(self, board: Blackboard, agents: List[Agent], *,
-                 budget: Optional[Budget] = None, idle_timeout: float = 60.0,
+    def __init__(self, agents: List[SimpleAgent], *, budget: Optional[Budget] = None,
+                 idle_timeout: float = 20.0,
                  rate_limits: Optional[Dict[str, float]] = None) -> None:
-        self.board = board
         self.agents = agents
         self.budget = budget or Budget()
         self.idle_timeout = idle_timeout
         self.rate_limits = rate_limits or {}
-        self._queue: asyncio.Queue = asyncio.Queue()
+        self._queue: "asyncio.Queue[Event]" = asyncio.Queue()
         self._last_activity = time.monotonic()
+        self._in_flight = 0
         self._complete = asyncio.Event()
         self._sems = {a.name(): asyncio.Semaphore(a.max_concurrency()) for a in agents}
         self._last_dispatch: Dict[str, float] = {}
 
-    def submit(self, f: Finding) -> None:
-        self.board.write(f)
-        self._queue.put_nowait(f)
+    def submit(self, e: Event) -> None:
+        if e.type == "campaign_complete":
+            self._complete.set()
+            return
+        self._queue.put_nowait(e)
 
     async def _rate_gate(self, agent: str) -> None:
         rps = self.rate_limits.get(agent)
         if not rps:
             return
         now = time.monotonic()
-        last = self._last_dispatch.get(agent, 0.0)
-        wait = (1.0 / rps) - (now - last)
+        wait = (1.0 / rps) - (now - self._last_dispatch.get(agent, 0.0))
         if wait > 0:
             await asyncio.sleep(wait)
         self._last_dispatch[agent] = time.monotonic()
 
-    async def _dispatch(self, agent: Agent, f: Finding) -> None:
+    async def _dispatch(self, agent: SimpleAgent, e: Event) -> None:
         async with self._sems[agent.name()]:
             await self._rate_gate(agent.name())
+            self._in_flight += 1
             self._last_activity = time.monotonic()
             try:
-                await agent.handle(f, self.board)
+                await agent.handle(e)
             except Exception:
-                pass  # an agent error must not abort the campaign
+                pass  # an agent error must never abort the campaign
             finally:
+                self._in_flight -= 1
                 self._last_activity = time.monotonic()
 
     async def _idle_watcher(self) -> None:
+        step = max(0.2, min(2.0, self.idle_timeout / 4))
         while not self._complete.is_set():
-            await asyncio.sleep(min(5.0, self.idle_timeout / 3))
+            await asyncio.sleep(step)
             if self.budget.exceeded():
                 self._complete.set()
                 return
-            if (time.monotonic() - self._last_activity) >= self.idle_timeout \
-                    and self._queue.empty():
+            idle = (time.monotonic() - self._last_activity) >= self.idle_timeout
+            if idle and self._queue.empty() and self._in_flight == 0:
                 self._complete.set()
                 return
 
@@ -130,14 +124,16 @@ class Scheduler:
         try:
             while not self._complete.is_set():
                 try:
-                    f = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+                    e = await asyncio.wait_for(self._queue.get(), timeout=0.5)
                 except asyncio.TimeoutError:
                     pending = [t for t in pending if not t.done()]
                     continue
                 for agent in self.agents:
-                    if agent.trigger()(f):
-                        pending.append(asyncio.create_task(self._dispatch(agent, f)))
-            for t in pending:
-                t.cancel()
+                    if agent.trigger()(e):
+                        pending.append(asyncio.create_task(self._dispatch(agent, e)))
         finally:
             watcher.cancel()
+            for t in pending:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)

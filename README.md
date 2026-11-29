@@ -56,11 +56,22 @@ Engine package (`engine/`), faithful to the plan:
 | `scheduler.py` | §3.3 | Worker-tier stigmergic swarm core (ported from the reference `scheduler.go`): async blackboard, trigger-predicate agents, budgets that bite, installed rate limiter. |
 | `chains.py` + `data/` | — | The reference tool's **13 CVE verification chains + 9 playbooks**, ported verbatim (the exact build REA confirmed as `45ccf175…`), as read-only intelligence. |
 
+The orchestrator drives the swarm through `scheduler.py` as its **real execution
+path** — a recon agent maps the app and emits a `mapped` event; control, injection,
+CORS, and access-control agents all trigger on it and run concurrently, writing
+verified findings to the shared blackboard. Completion is by quiescence (emergent),
+not a hard-coded sequence.
+
 **Vuln classes checked (serverless, non-destructive, each externally verified):**
-broken object-level authorization (3-way differential BOLA), open redirect, missing
-security headers (HSTS/CSP/X-Content-Type-Options), insecure session cookies, verbose
-error / stack-trace disclosure, software-version disclosure, directory listing. Timing
-and reflection oracles are implemented for the worker tier's active testers.
+broken object-level authorization (3-way differential BOLA), reflected input / XSS
+(reflection oracle), error-based SQL injection, CORS misconfiguration (reflected
+origin + credentials), open redirect, missing security headers (HSTS/CSP/
+X-Content-Type-Options), insecure session cookies, verbose error / stack-trace
+disclosure, software-version disclosure, directory listing. Timing oracle is wired
+for the worker tier's active injection testers.
+
+**Deliverable:** the UI renders the professional report and offers print-to-PDF, a
+**server-rendered standalone branded HTML report** (save → PDF, §4.5), and JSON.
 
 ### Which report findings each invariant closes
 
@@ -79,10 +90,11 @@ what runs.
 # 1. Boundary gate (stdlib only) — 19/19 scope-bypass corpus must be GREEN
 python3 tests/test_netgate.py
 
-# 2. End-to-end engine test (needs httpx + PyYAML; use the venv below)
+# 2. Engine + serverless tests (need httpx + PyYAML; use the venv below)
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-python3 tests/test_e2e.py              # runs the real orchestrator vs a local mock app
+python3 tests/test_e2e.py              # real orchestrator + swarm scheduler vs a local mock app
+python3 tests/test_api.py              # the real /api/scan serverless function, over HTTP
 
 # 3. Web app
 npm install

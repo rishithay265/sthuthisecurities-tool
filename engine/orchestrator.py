@@ -19,6 +19,7 @@ from .findings import Blackboard
 from .httpclient import ScopedClient
 from .llm import LLM
 from .netgate import Scope, ScopeViolation
+from .swarm import run_swarm
 
 
 @dataclass
@@ -66,34 +67,13 @@ async def run_campaign(intake: Intake) -> dict:
     try:
         async with ScopedClient(scope) as client:
             victim = agents.Identity("primary", intake.login, intake.password)
-            login_ex = await agents.establish_session(client, base, victim)
-            authenticated = victim.authenticated
-            audit.record("session_established", identity="primary",
-                         authenticated=authenticated, status=login_ex.status)
-            checks_run.append("authenticated-login")
-
-            endpoints, exchanges = await agents.map_app(client, base, victim)
-            endpoints_mapped = len(endpoints)
-            audit.record("mapping_complete", endpoints=endpoints_mapped)
-            checks_run.append("authenticated-mapping")
-
-            all_ex = [login_ex] + exchanges
-            agents.run_control_checks(bb, all_ex)
-            agents.run_passive_findings(bb, all_ex)
-            await agents.run_open_redirect(client, bb, endpoints, victim)
-            checks_run.extend(["security-headers", "cookie-hardening",
-                               "error-disclosure", "version-disclosure",
-                               "directory-listing", "open-redirect"])
-            audit.record("control_checks_complete", findings=len(bb.all()))
-
-            if intake.login2 and intake.password2:
-                attacker = agents.Identity("secondary", intake.login2, intake.password2)
-                await agents.establish_session(client, base, attacker)
-                audit.record("session_established", identity="secondary",
-                             authenticated=attacker.authenticated)
-                await agents.run_access_control(client, bb, victim, attacker, endpoints)
-                checks_run.append("differential-access-control")
-                audit.record("access_control_complete")
+            attacker = (agents.Identity("secondary", intake.login2, intake.password2)
+                        if intake.login2 and intake.password2 else None)
+            # Drive the stigmergic swarm scheduler — the real execution path.
+            sr = await run_swarm(client, base, victim, attacker, bb, audit)
+            checks_run = sr.checks_run
+            endpoints_mapped = sr.endpoints_mapped
+            authenticated = sr.authenticated
     except ScopeViolation as e:
         audit.record("scope_violation", detail=str(e))
     except Exception as e:  # network/login failure must not crash the run
@@ -116,6 +96,11 @@ async def run_campaign(intake: Intake) -> dict:
     rep = report.build(bb, auth, coverage, base, started=started,
                        audit_valid=audit.verify(), llm=LLM())
     rep["audit_trail"] = audit.to_list()
+    try:
+        from . import report_html
+        rep["report_html"] = report_html.render(rep)
+    except Exception:
+        pass
     return rep
 
 
